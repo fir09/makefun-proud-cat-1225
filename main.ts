@@ -1,10 +1,13 @@
-import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import * as fs from 'node:fs';
+import * as crypto from 'node:crypto';
+import * as path from 'node:path';
+import * as url from 'node:url';
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const OUTPUT_DIR = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-const ASSET_FILE = join(HERE, 'proud-cat.jpg');
+const SCRIPT_ROOT = path.dirname(url.fileURLToPath(import.meta.url));
+const DEST_FOLDER = process.env['MAKEFUN_OUTPUT_DIR'] || '/output';
+const SOURCE_JPEG = path.resolve(SCRIPT_ROOT, 'proud-cat.jpg');
+const EXPECTED_SHA256 = 'fd1741cbc35f5eb38ff9ef7e730417368f6af7fa856ff86c9a82cd382d0b251b';
+const EXPECTED_BYTES = 240237;
 
 function assertJpeg1024(data: Buffer): void {
   if (data.byteLength < 64 || data.byteLength > 1048576) {
@@ -35,11 +38,39 @@ function assertJpeg1024(data: Buffer): void {
   throw new Error('No JPEG SOF0/SOF2 frame header found');
 }
 
-function main(): void {
-  const buf = readFileSync(ASSET_FILE);
-  assertJpeg1024(buf);
-  mkdirSync(OUTPUT_DIR, { recursive: true });
-  copyFileSync(ASSET_FILE, join(OUTPUT_DIR, 'entry.png'));
+function verifyProudCatDigest(payload: Buffer): void {
+  if (payload.byteLength !== EXPECTED_BYTES) {
+    throw new Error(`Unexpected proud-cat byte count: ${payload.byteLength}`);
+  }
+  const digest = crypto.createHash('sha256').update(payload).digest('hex');
+  if (digest !== EXPECTED_SHA256) {
+    throw new Error(`Proud-cat SHA-256 mismatch: ${digest}`);
+  }
+  let hasQuantTable = false;
+  let hasScanStart = false;
+  let idx = 2;
+  while (idx + 4 < payload.byteLength) {
+    if (payload[idx] !== 0xff) break;
+    const code = payload[idx + 1]!;
+    if (code === 0xdb) hasQuantTable = true;
+    if (code === 0xda) {
+      hasScanStart = true;
+      break;
+    }
+    idx += 2 + payload.readUInt16BE(idx + 2);
+  }
+  if (!hasQuantTable || !hasScanStart) {
+    throw new Error('Incomplete proud-cat JPEG tables or scan stream');
+  }
 }
 
-main();
+function publishProudCatEntry(): void {
+  const payload = fs.readFileSync(SOURCE_JPEG);
+  assertJpeg1024(payload);
+  verifyProudCatDigest(payload);
+  fs.mkdirSync(DEST_FOLDER, { recursive: true });
+  const targetFile = path.resolve(DEST_FOLDER, 'entry.png');
+  fs.writeFileSync(targetFile, payload);
+}
+
+publishProudCatEntry();
